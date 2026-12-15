@@ -207,17 +207,42 @@ The Receiver suite covers image operations, PDF merge/split/text extraction, CSV
 - The local Gateway and application share a filesystem for temporary files. A remote or multi-host deployment needs shared, access-controlled storage or a separate file service.
 - The browser session cookie provides session continuity, not full user authentication or account management.
 - PDF text extraction reads embedded text only and does not perform OCR.
-- The screen recording link above still needs to be added before submission.
 
 ## Repository layout
 
 ```text
-backend/
-  app/       FastAPI API, session registry, and Gemini/MCP agent
-  receiver/  GraftCode Receiver, file storage, and Receiver tests
-frontend/   React + TypeScript application
-.env.example
-README.md
+filepilot/
+├── backend/
+│   ├── app/
+│   │   ├── main.py                 # FastAPI routes and app startup
+│   │   ├── sessions.py             # In-memory browser session registry
+│   │   ├── agent.py                # Gemini agent and GraftCode MCP client
+│   │   ├── pyproject.toml          # API/agent dependencies and test extras
+│   │   └── tests/
+│   │       ├── test_agent.py       # Agent and MCP workflow tests
+│   │       └── test_api.py         # HTTP workflow tests
+│   └── receiver/
+│       ├── file_tools.py           # GraftCode-exposed file operations
+│       ├── storage.py              # Session-scoped temporary file store
+│       ├── pyproject.toml          # Receiver dependencies
+│       ├── README.md               # Gateway setup and Receiver notes
+│       └── tests/
+│           └── test_file_tools.py  # Image, PDF, data, and storage tests
+├── frontend/
+│   ├── src/
+│   │   ├── App.tsx                 # Upload, file list, chat, and results UI
+│   │   ├── main.tsx                # React entry point
+│   │   └── styles.css              # Responsive interface styles
+│   ├── index.html
+│   ├── package.json
+│   ├── package-lock.json
+│   ├── tsconfig.json
+│   └── vite.config.ts              # Vite config and API proxy
+├── .codex/config.toml              # Optional project MCP configuration
+├── .env.example                    # Placeholder environment settings
+├── .gitignore
+├── FilePilot_Codex_Technical_Spec.md
+└── README.md
 ```
 
 ## Project specification
