@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -110,7 +111,31 @@ class AgentWorkflowTests(unittest.TestCase):
         payload = {"success": True, "filename": "output.csv"}
         serialized = json.dumps(payload)
         self.assertEqual(_tool_result_value({"value": serialized}), payload)
+        self.assertEqual(_tool_result_value({
+            "content": [{"type": "text", "text": serialized}],
+            "isError": False,
+        }), payload)
+        self.assertEqual(_tool_result_value({
+            "structuredContent": {"value": serialized},
+        }), payload)
         self.assertEqual(_tool_result_value([SimpleNamespace(text=serialized)]), payload)
+
+    def test_tool_events_pair_dictionary_shaped_sdk_items(self):
+        payload = {"success": True, "filename": "pretty.json"}
+        events = _operation_tool_events([
+            SimpleNamespace(
+                type="tool_call_item",
+                raw_item={"name": "format_json", "call_id": "dict-call"},
+            ),
+            SimpleNamespace(
+                type="tool_call_output_item",
+                raw_item={"call_id": "dict-call"},
+                output=[{"type": "text", "text": json.dumps(payload)}],
+            ),
+        ])
+        self.assertEqual(len(events), 1)
+        self.assertTrue(events[0]["confirmed"])
+        self.assertEqual(events[0]["result"], payload)
 
     def test_no_tool_completion_is_rejected_but_clarification_is_allowed(self):
         completed = _enforce_confirmed_success(
@@ -137,16 +162,17 @@ class AgentWorkflowTests(unittest.TestCase):
         self.assertEqual(body["files"][0]["filename"], "photo.png")
         self.assertNotIn("content", body["files"][0])
 
-    def test_missing_model_configuration_fails_closed(self):
-        result = asyncio.run(run_filepilot_request(
-            "Convert photo.png to WebP",
-            "session_for_tests_123456",
-            [],
-            model="",
-            mcp_url="http://127.0.0.1:1/mcp",
-        ))
+    def test_missing_gemini_key_fails_closed(self):
+        with patch.dict(os.environ, {}, clear=True):
+            result = asyncio.run(run_filepilot_request(
+                "Convert photo.png to WebP",
+                "session_for_tests_123456",
+                [],
+                model="test-model",
+                mcp_url="http://127.0.0.1:1/mcp",
+            ))
         self.assertEqual(result.status, "failed")
-        self.assertIn("FILEPILOT_MODEL", result.message)
+        self.assertIn("GEMINI_API_KEY", result.message)
 
     def test_agent_runner_uses_graftcode_and_validates_its_tool_results(self):
         from agents.mcp import MCPServerStreamableHttp
@@ -174,6 +200,8 @@ class AgentWorkflowTests(unittest.TestCase):
             return False
 
         with (
+            patch.dict(os.environ, {"GEMINI_API_KEY": "test-gemini-key"}),
+            patch("backend.app.agent.AsyncOpenAI"),
             patch("backend.app.agent.MCPServerStreamableHttp", return_value=server),
             patch.object(MCPServerStreamableHttp, "__aenter__", fake_enter),
             patch.object(MCPServerStreamableHttp, "__aexit__", fake_exit),

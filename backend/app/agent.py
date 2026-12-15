@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from agents import Agent, Runner, ToolGuardrailFunctionOutput
+from agents import Agent, RunConfig, Runner, ToolGuardrailFunctionOutput
 from agents.decorators import tool_input_guardrail
 from agents.mcp import MCPServerStreamableHttp, create_static_tool_filter
+from agents import OpenAIChatCompletionsModel
+from openai import AsyncOpenAI
 from pydantic import BaseModel
 
 
@@ -92,11 +95,15 @@ def _tool_result_value(output: Any) -> Any:
                     return parsed
         return None
     if isinstance(output, dict):
-        if isinstance(output.get("value"), str):
-            parsed_value = _tool_result_value(output["value"])
+        if isinstance(output.get("success"), bool):
+            return output
+        for key in ("value", "structuredContent", "structured_content", "content", "text", "result"):
+            if key not in output:
+                continue
+            parsed_value = _tool_result_value(output[key])
             if isinstance(parsed_value, dict):
                 return parsed_value
-        return output if isinstance(output.get("success"), bool) else None
+        return None
     if isinstance(output, str):
         try:
             parsed = json.loads(output)
@@ -109,25 +116,49 @@ def _tool_result_value(output: Any) -> Any:
     return None
 
 
+def _field(value: Any, name: str) -> Any:
+    """Read a model item field whether the SDK returns a dict or an object."""
+    if isinstance(value, dict):
+        return value.get(name)
+    return getattr(value, name, None)
+
+
 def _operation_tool_events(new_items: list[Any]) -> list[dict[str, Any]]:
     """Pair local MCP tool-call items with their outputs in the run result."""
     calls: dict[str, dict[str, Any]] = {}
     events: list[dict[str, Any]] = []
     for item in new_items:
-        item_type = getattr(item, "type", "")
-        raw = getattr(item, "raw_item", None)
+        item_type = _field(item, "type") or ""
+        raw = _field(item, "raw_item")
         if item_type == "tool_call_item":
-            name = getattr(raw, "name", "")
-            call_id = getattr(raw, "call_id", "")
+            name = _field(raw, "name") or ""
+            if not name and isinstance(_field(raw, "function"), dict):
+                name = _field(_field(raw, "function"), "name") or ""
+            call_id = _field(raw, "call_id") or _field(raw, "id") or ""
             if name in _FILE_TOOLS:
-                event = {"tool": name, "confirmed": False, "result": None}
-                calls[call_id] = event
+                event = {
+                    "tool": name,
+                    "confirmed": False,
+                    "result": None,
+                    "output_received": False,
+                    "output_type": None,
+                }
+                if call_id:
+                    calls[str(call_id)] = event
                 events.append(event)
         elif item_type == "tool_call_output_item":
-            call_id = getattr(raw, "call_id", "")
-            event = calls.get(call_id)
+            call_id = (
+                _field(raw, "call_id")
+                or _field(raw, "id")
+                or _field(item, "call_id")
+                or ""
+            )
+            event = calls.get(str(call_id)) if call_id else None
             if event is not None:
-                parsed = _tool_result_value(getattr(item, "output", None))
+                output = _field(item, "output")
+                event["output_received"] = True
+                event["output_type"] = type(output).__name__
+                parsed = _tool_result_value(output)
                 event["result"] = parsed
                 event["confirmed"] = bool(parsed and parsed.get("success") is True)
     return events
@@ -143,7 +174,11 @@ def _enforce_confirmed_success(
         reasons = [
             str(event["result"].get("message", "Tool result was missing or unreadable."))
             if event["result"]
-            else "Tool result was missing or unreadable."
+            else (
+                "No result was paired with the tool call."
+                if not event.get("output_received")
+                else f"The tool result was unreadable ({event.get('output_type') or 'unknown type'})."
+            )
             for event in failures
         ]
         return AgentResponse(
@@ -190,8 +225,8 @@ async def run_filepilot_request(
 ) -> AgentResponse:
     """Run one bounded agent task against the local FilePilot MCP endpoint.
 
-    Configure FILEPILOT_MCP_URL, FILEPILOT_MODEL, OPENAI_API_KEY, and,
-    for an OpenAI-compatible provider, OPENAI_BASE_URL in the host process.
+    Configure FILEPILOT_MCP_URL, FILEPILOT_MODEL, and GEMINI_API_KEY in the
+    host process. Gemini's OpenAI-compatible Chat Completions endpoint is used.
     """
     request_text = user_request.strip()[:10000] if isinstance(user_request, str) else ""
     if not request_text:
@@ -200,41 +235,62 @@ async def run_filepilot_request(
         return AgentResponse("failed", "The application session is invalid.", [])
 
     endpoint = mcp_url or os.environ.get("FILEPILOT_MCP_URL", "http://localhost:18080/mcp")
-    model_name = model or os.environ.get("FILEPILOT_MODEL", "")
+    model_name = model or os.environ.get("FILEPILOT_MODEL", "gemini-3.5-flash-lite")
     if not model_name:
         return AgentResponse("failed", "FILEPILOT_MODEL is not configured.", [])
+    api_key = os.environ.get("GEMINI_API_KEY", "")
+    if not api_key:
+        return AgentResponse("failed", "GEMINI_API_KEY is not configured.", [])
 
     try:
-        async with MCPServerStreamableHttp(
-            name="FilePilot Receiver",
-            params={"url": endpoint, "timeout": 30},
-            cache_tools_list=True,
-            client_session_timeout_seconds=30,
-            tool_filter=create_static_tool_filter(allowed_tool_names=sorted(_FILE_TOOLS)),
-            tool_input_guardrails=[_enforce_session_scope],
-            require_approval="never",
-        ) as server:
-            agent = Agent(
-                name="FilePilot",
-                instructions=_INSTRUCTIONS,
-                mcp_servers=[server],
-                model=model_name,
-                output_type=AgentFinal,
-                mcp_config={"include_server_in_tool_names": False},
-            )
-            result = await Runner.run(
-                agent,
-                _agent_input(request_text, session_id, files),
-                context={"session_id": session_id},
-                max_turns=8,
-            )
+        gemini_client = AsyncOpenAI(
+            api_key=api_key,
+            base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+            timeout=45.0,
+            max_retries=1,
+        )
+        gemini_model = OpenAIChatCompletionsModel(
+            model=model_name,
+            openai_client=gemini_client,
+        )
+        async with asyncio.timeout(75):
+            async with MCPServerStreamableHttp(
+                name="FilePilot Receiver",
+                params={"url": endpoint, "timeout": 15},
+                cache_tools_list=True,
+                client_session_timeout_seconds=15,
+                tool_filter=create_static_tool_filter(allowed_tool_names=sorted(_FILE_TOOLS)),
+                tool_input_guardrails=[_enforce_session_scope],
+                require_approval="never",
+            ) as server:
+                agent = Agent(
+                    name="FilePilot",
+                    instructions=_INSTRUCTIONS,
+                    mcp_servers=[server],
+                    model=gemini_model,
+                    output_type=AgentFinal,
+                    mcp_config={"include_server_in_tool_names": False},
+                )
+                result = await Runner.run(
+                    agent,
+                    _agent_input(request_text, session_id, files),
+                    context={"session_id": session_id},
+                    max_turns=8,
+                    run_config=RunConfig(tracing_disabled=True),
+                )
         final = result.final_output
         if not isinstance(final, AgentFinal):
             return AgentResponse("failed", "The agent returned an invalid response.", [])
         return _enforce_confirmed_success(final, _operation_tool_events(result.new_items))
-    except Exception:
+    except Exception as error:
+        detail = str(error).replace(api_key, "[redacted]").strip()
+        if isinstance(error, TimeoutError):
+            detail = "The Gemini or MCP request exceeded the 75-second limit."
+        elif not detail:
+            detail = type(error).__name__
+        detail = detail[:500]
         return AgentResponse(
             "failed",
-            "I could not complete the request because the agent or FilePilot MCP service failed.",
+            f"The agent or FilePilot MCP service failed ({type(error).__name__}): {detail}",
             [],
         )

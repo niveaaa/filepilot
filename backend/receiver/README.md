@@ -92,15 +92,23 @@ storage entry point.
 
 ## Milestone 3 agent workflow
 
-`backend/app/agent.py` connects the OpenAI Agents SDK to the local GraftCode
-Streamable HTTP MCP server. It supplies only the active session ID and safe
+`backend/app/agent.py` connects the OpenAI Agents SDK to Google's Gemini API
+through its OpenAI-compatible Chat Completions endpoint, and to the local
+GraftCode Streamable HTTP MCP server. It supplies only the active session ID and safe
 file metadata to the model, exposes the ten file operations, and lets the
 agent choose or chain them. The model and provider endpoint are configured
-with `FILEPILOT_MODEL`, `OPENAI_API_KEY`, and optionally `OPENAI_BASE_URL`;
-the Receiver endpoint can be changed with `FILEPILOT_MCP_URL`. Copy
+with `FILEPILOT_MODEL` and `GEMINI_API_KEY`; the Receiver endpoint can be
+changed with `FILEPILOT_MCP_URL`. The default model is `gemini-3.5-flash-lite`.
+Copy
 `.env.example` to `.env` and load its values through your local environment
 manager before launching the host. The agent reads process environment
 variables and does not load dotenv files itself. Never commit `.env`.
+
+The Gemini client uses Google's documented OpenAI-compatible endpoint
+`https://generativelanguage.googleapis.com/v1beta/openai/` and the Agents SDK's
+Chat Completions model path. Create a key in Google AI Studio and set it as
+`GEMINI_API_KEY` locally. See [Gemini OpenAI compatibility](https://ai.google.dev/gemini-api/docs/openai)
+and [Agents SDK model providers](https://openai.github.io/openai-agents-python/models/).
 
 The app treats the model's final status as untrusted. A `completed` response
 is accepted only when every invoked file operation has a parseable MCP result
@@ -139,4 +147,4 @@ environment and run both milestone suites:
 The 10 agent tests cover context minimization, MCP result parsing, tool-result
 confirmation, session binding, chained-operation failures, clarification
 handling, and runner wiring. This environment has no `OPENAI_API_KEY` or `FILEPILOT_MODEL`,
-so a live cloud-model run remains to be verified after configuring a provider.
+so a live Gemini run remains to be verified after configuring the key.
