@@ -4,7 +4,7 @@ FilePilot is an AI-powered file utility built for **Build with GraftCode — Tra
 
 ## Demo video
 
-[▶ Watch the FilePilot screen recording](demo-1.mp4)
+https://github.com/user-attachments/assets/b7e15dee-dd77-4624-bcdc-9a226b163954
 
 The compressed recording is in [`demo-1.mp4`](demo-1.mp4) (9.3 MB). GitHub will show this repository link as a link to the committed video, not an inline player. To embed a player in GitHub's README, upload the video through GitHub's Markdown attachment flow and replace this link with the generated asset URL. The file is now under GitHub's 10 MB video attachment limit for free-plan repositories.
 
