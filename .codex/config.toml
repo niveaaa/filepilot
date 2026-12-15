@@ -1,0 +1,3 @@
+[mcp_servers.filepilot]
+url = "http://localhost:18080/mcp"
+enabled = true
