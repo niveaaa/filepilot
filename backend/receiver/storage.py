@@ -119,6 +119,16 @@ class _FileStore:
         self._validate_content(suffix, content)
         return self._write(session_id, safe_name, suffix, content)
 
+    def _delete(self, session_id: str, file_id: str) -> None:
+        """Delete one owned temporary file, used to roll back failed uploads."""
+        self._validate_session_id(session_id)
+        with self._lock:
+            metadata = self._load_metadata(file_id)
+            if not secrets.compare_digest(metadata.get("session_id", ""), session_id):
+                raise PermissionError("File is not available in this session.")
+            self._data_path(file_id).unlink(missing_ok=True)
+            self._metadata_path(file_id).unlink(missing_ok=True)
+
     def _write(self, session_id: str, filename: str, suffix: str, content: bytes) -> str:
         file_id = f"file_{secrets.token_hex(16)}"
         metadata = {
