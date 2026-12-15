@@ -20,15 +20,15 @@ Supported upload types are PNG, JPG/JPEG, WebP, PDF, CSV, JSON, and UTF-8 TXT. P
 ## Architecture
 
 ```mermaid
-flowchart LR
+flowchart TB
   U[User] --> FE[React + TypeScript frontend]
   FE -->|HTTP: upload, chat, results| API[FastAPI application]
-  API -->|session ID + safe file metadata| AG[Gemini agent\nOpenAI Agents SDK]
+  API -->|session ID + safe file metadata| AG[Gemini agent<br/>OpenAI Agents SDK]
   AG -->|Streamable HTTP MCP| GW[GraftCode Gateway]
   GW -->|exposed Python methods| R[FileTools Receiver]
   API --> S[(Temporary file storage)]
   R --> S
-  FE -->|download / image preview| API
+  FE -.->|download / image preview| API
 ```
 
 ### Why GraftCode is central
@@ -201,8 +201,6 @@ npm run build --prefix frontend
 
 The Receiver suite covers image operations, PDF merge/split/text extraction, CSV/JSON conversion, unsupported and missing inputs, session isolation, and cleanup. Agent tests cover MCP result parsing, session binding, operation confirmation, failure handling, and orchestration. API tests cover upload/processing/download behavior, session privacy, unsupported uploads, and expired sessions.
 
-The Milestone 5 hardening pass should run all commands above and add/verify specific coverage for deleting uploads, then record the results here.
-
 ## Current limitations
 
 - Browser session metadata and chat history are held in memory. Restarting the API clears sessions and chat history; users may need to upload files again. This MVP is designed for a single local API process, not a horizontally scaled deployment.
@@ -219,10 +217,9 @@ backend/
   receiver/  GraftCode Receiver, file storage, and Receiver tests
 frontend/   React + TypeScript application
 .env.example
-FilePilot_Codex_Technical_Spec.md
 README.md
 ```
 
 ## Project specification
 
-The full technical specification and milestone plan is in [FilePilot_Codex_Technical_Spec.md](FilePilot_Codex_Technical_Spec.md). Gateway installation checksums, detailed Receiver setup, and MCP verification notes are in [backend/receiver/README.md](backend/receiver/README.md).
+Gateway installation checksums, detailed Receiver setup, and MCP verification notes are in [backend/receiver/README.md](backend/receiver/README.md).
