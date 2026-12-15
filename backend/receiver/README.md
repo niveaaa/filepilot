@@ -4,8 +4,9 @@ Milestone 2 adds session-scoped image, PDF, and tabular-data operations. The
 MCP surface is `FileTools` in `file_tools.py`; stored files are addressed by
 random `file_…` IDs, never by local paths. All operations that read files take
 the caller's session ID and reject files registered to a different session.
-Upload registration is currently a private Receiver/storage entry point for
-the upcoming backend integration; there is not yet an upload API.
+The application backend registers uploads through a private storage entry point
+and keeps file IDs attached to an HttpOnly browser session. File operations
+remain in the Receiver.
 
 Supported inputs are PNG, JPEG, WebP, PDF, CSV, JSON, and UTF-8 text. The
 storage layer validates file extensions and binary signatures, limits files
@@ -148,3 +149,43 @@ The 10 agent tests cover context minimization, MCP result parsing, tool-result
 confirmation, session binding, chained-operation failures, clarification
 handling, and runner wiring. This environment has no `OPENAI_API_KEY` or `FILEPILOT_MODEL`,
 so a live Gemini run remains to be verified after configuring the key.
+
+## Milestone 4 application
+
+Install the app and test dependencies in the project virtual environment:
+
+```sh
+.venv311/bin/python -m pip install -e 'backend/app[test]'
+npm install --prefix frontend
+```
+
+Start the local GraftCode Gateway as described above. In a second terminal,
+load `.env` into the shell and start the API:
+
+```sh
+set -a
+. ./.env
+set +a
+FILEPILOT_COOKIE_SECURE=0 .venv311/bin/uvicorn backend.app.main:app \
+  --host 127.0.0.1 --port 8000
+```
+
+In another terminal, start the React development server:
+
+```sh
+npm run dev --prefix frontend
+```
+
+Open the local URL printed by Vite. For a production-style local preview, run
+`npm run build --prefix frontend` and serve the app through Uvicorn; the API
+serves the built frontend at `/`. The development server proxies `/api` to the
+backend. `FILEPILOT_COOKIE_SECURE=0` is for local HTTP only; use secure cookies
+behind HTTPS in deployment.
+
+The API uses a 24-hour in-memory browser session, limits uploads to 25 MiB per
+file and 10 files per request, and exposes `/api/health` for readiness checks.
+Run all current Python suites with:
+
+```sh
+.venv311/bin/python -m pytest backend/app/tests backend/receiver/tests -q
+```
