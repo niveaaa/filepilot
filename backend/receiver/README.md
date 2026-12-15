@@ -1,23 +1,40 @@
-# FilePilot Receiver proof of concept
+# FilePilot Receiver
 
-This is a minimal GraftCode Receiver for Milestone 1. Its sole public tool,
-`FileTools.count_words(text: str) -> int`, counts words in supplied text. It
-keeps the contract to a static method and primitive arguments/results, as in
-the official GraftCode Python MCP quick start.
+Milestone 2 adds session-scoped image, PDF, and tabular-data operations. The
+MCP surface is `FileTools` in `file_tools.py`; stored files are addressed by
+random `file_…` IDs, never by local paths. All operations that read files take
+the caller's session ID and reject files registered to a different session.
+Upload registration is currently a private Receiver/storage entry point for
+the upcoming backend integration; there is not yet an upload API.
 
-## Local check
+Supported inputs are PNG, JPEG, WebP, PDF, CSV, JSON, and UTF-8 text. The
+storage layer validates file extensions and binary signatures, limits files
+to 25 MiB by default, stores them under a private temporary directory, and
+cleans expired records after 24 hours. Configure these values with
+`FILEPILOT_MAX_FILE_BYTES`, `FILEPILOT_RETENTION_SECONDS`, and
+`FILEPILOT_STORAGE_DIR`. Do not place secrets or unrelated files in that
+directory.
 
-From the repository root, run:
+## Local environment and checks
+
+Use Python 3.11 for Gateway compatibility. Dependencies are declared in
+`pyproject.toml`; install them into a project-local environment and run the
+Milestone 2 unit suite:
 
 ```sh
-python -m unittest discover -s backend/receiver/tests -v
+python3.11 -m venv .venv311
+.venv311/bin/python -m pip install "Pillow>=10,<14" "pypdf>=5,<8"
+.venv311/bin/python -m unittest discover -s backend/receiver/tests -v
 ```
+
+The suite covers word counting, image inspection/conversion/compression/
+resize, PDF merge order/splitting/text extraction, CSV/JSON conversion,
+unsupported inputs, missing IDs, session isolation, and idempotent cleanup.
 
 ## Verified Gateway and MCP setup
 
-Verified with Graftcode Gateway 1.5.2 and Python 3.11. On Linux amd64, install
-the Gateway archive into a persistent per-user directory (the archive is
-about 100 MB):
+Verified with Graftcode Gateway 1.5.2. On Linux amd64, install the Gateway
+archive into a persistent per-user directory (the archive is about 100 MB):
 
 ```sh
 gateway_dir="$HOME/.local/share/filepilot/gateway-1.5.2"
@@ -34,23 +51,30 @@ curl -fL \
 )
 ```
 
-From the repository root, start Gateway and leave its terminal running:
+Start Gateway from the repository root and leave its terminal running:
 
 ```sh
-"$HOME/.local/share/filepilot/gateway-1.5.2/bin/gg" --runtime python \
+PYTHONPATH="$PWD/.venv311/lib/python3.11/site-packages${PYTHONPATH:+:$PYTHONPATH}" \
+  "$HOME/.local/share/filepilot/gateway-1.5.2/bin/gg" --runtime python \
   --modules ./backend/receiver/ --port 18080 --httpPort 18081
 ```
 
-Gateway 1.5.2 exposed MCP at `http://localhost:18080/mcp`. The official Codex
-CLI can connect to a Streamable HTTP MCP server with:
+The `PYTHONPATH` setting makes dependencies in the project-local Python 3.11
+environment available to Gateway's embedded Python runtime and GMA analyzer.
+Operation methods return a JSON-encoded string because GraftCode MCP supports
+primitive results but does not serialize the Receiver's custom result class.
+
+GMA and GSMU are enabled by default; Gateway may upload the callable model to
+GraftCode when it starts. Codex connects to the Streamable HTTP MCP endpoint
+at `http://localhost:18080/mcp`:
 
 ```sh
 codex mcp add filepilot --url http://localhost:18080/mcp
 codex mcp list
 ```
 
-This writes the server entry to the user-level Codex configuration. Restart
-Codex after adding it so the tool list refreshes. Alternatively, add this to
+This writes the server entry to user-level Codex configuration. Restart
+Codex after adding it so its tool list refreshes. Alternatively, put this in
 `~/.codex/config.toml`:
 
 ```toml
@@ -58,8 +82,61 @@ Codex after adding it so the tool list refreshes. Alternatively, add this to
 url = "http://localhost:18080/mcp"
 ```
 
-With the Gateway running, MCP `tools/list` returned `count_words` with a string
-input and integer result. An MCP `tools/call` using `"FilePilot GraftCode MCP
-test"` returned `4`. GMA/GSMU were enabled for that discovery run; Gateway
-uploaded the callable model to GraftCode. Do not start Gateway with its default
-publication behavior unless that upload is acceptable.
+Milestone 1's `count_words` tool and Milestone 2's 10 local tests have passed.
+After starting Gateway with the Python 3.11 dependency path, MCP discovery
+listed 11 tools, including the image, PDF, and data operations. A live
+`inspect_image` MCP call returned the PNG's format, 13 × 7 dimensions, and
+RGB mode. File upload/registration still belongs to the upcoming backend;
+the invocation check registered a temporary test image through the private
+storage entry point.
+
+## Milestone 3 agent workflow
+
+`backend/app/agent.py` connects the OpenAI Agents SDK to the local GraftCode
+Streamable HTTP MCP server. It supplies only the active session ID and safe
+file metadata to the model, exposes the ten file operations, and lets the
+agent choose or chain them. The model and provider endpoint are configured
+with `FILEPILOT_MODEL`, `OPENAI_API_KEY`, and optionally `OPENAI_BASE_URL`;
+the Receiver endpoint can be changed with `FILEPILOT_MCP_URL`. Copy
+`.env.example` to `.env` and load its values through your local environment
+manager before launching the host. The agent reads process environment
+variables and does not load dotenv files itself. Never commit `.env`.
+
+The app treats the model's final status as untrusted. A `completed` response
+is accepted only when every invoked file operation has a parseable MCP result
+with `success=true`; missing or failed tool results force a failed response.
+An MCP input guardrail binds every tool call to the application's active
+session. The model receives IDs and metadata, not the bytes of uploaded files.
+
+The agent flow can be called from the future application backend:
+
+```python
+import asyncio
+from backend.app.agent import run_filepilot_request
+
+reply = asyncio.run(run_filepilot_request(
+    "Convert photo.png to WebP",
+    session_id="session_generated_by_the_application",
+    files=[{
+        "file_id": "file_0123456789abcdef0123456789abcdef",
+        "filename": "photo.png",
+        "mime_type": "image/png",
+        "size_bytes": 12345,
+    }],
+))
+print(reply.status, reply.message)
+```
+
+Install the agent dependency into the same project-local Python 3.11
+environment and run both milestone suites:
+
+```sh
+.venv311/bin/python -m pip install "openai-agents>=0.27,<0.28"
+.venv311/bin/python -m unittest discover -s backend/app/tests -v
+.venv311/bin/python -m unittest discover -s backend/receiver/tests -v
+```
+
+The 10 agent tests cover context minimization, MCP result parsing, tool-result
+confirmation, session binding, chained-operation failures, clarification
+handling, and runner wiring. This environment has no `OPENAI_API_KEY` or `FILEPILOT_MODEL`,
+so a live cloud-model run remains to be verified after configuring a provider.
